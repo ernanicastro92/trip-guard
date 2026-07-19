@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "Uber Trip Guard",
+  "version": "0.1.0",
+  "description": "Watches an Uber shared trip and flags on screen when the car leaves the planned route or the destination changes.",
+  "content_scripts": [
+    {
+      "matches": ["https://m.uber.com/go/share/*"],
+      "js": ["content.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    }
+  ]
+}
