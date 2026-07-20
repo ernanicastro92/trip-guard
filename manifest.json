@@ -1,12 +1,21 @@
 {
   "manifest_version": 3,
-  "name": "Uber Trip Guard",
-  "version": "0.1.0",
-  "description": "Watches an Uber shared trip and flags on screen when the car leaves the planned route or the destination changes.",
+  "name": "Trip Guard",
+  "version": "0.2.0",
+  "description": "Watches an Uber or 99 shared trip and flags on screen when the ride leaves the planned route, the destination changes, or the trip is flagged abnormal.",
+  "host_permissions": [
+    "https://common.didiglobal.com/*"
+  ],
   "content_scripts": [
     {
       "matches": ["https://m.uber.com/go/share/*"],
-      "js": ["content.js"],
+      "js": ["core.js", "uber.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": ["https://page.99taxis.mobi/ibt/trip-share/*"],
+      "js": ["core.js", "ninetynine.js"],
       "run_at": "document_start",
       "world": "MAIN"
     }
