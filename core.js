@@ -1,14 +1,33 @@
 /*
  * Trip Guard — shared core (runs in the page's MAIN world).
  *
- * Provides the on-screen HUD + banner, small geo helpers, and alert
- * de-duplication. Provider adapters (uber.js, ninetynine.js) acquire the trip
- * data, run their own detection, and drive this UI. On-screen only; no network
- * calls of its own. `notify()` is a stub for adding phone/desktop alerts later.
+ * Provides the on-screen HUD + banner, alert sound (Web Audio), geo helpers,
+ * alert de-duplication and log, and a postMessage channel to the extension's
+ * isolated-world bridge (bridge.js) for desktop notifications and settings.
+ *
+ * MAIN world has no access to chrome.* APIs, so notifications and stored
+ * settings are relayed through bridge.js. Sound and the on-screen UI are handled
+ * here directly.
  */
 (() => {
   "use strict";
   if (window.__tripGuard) return; // one instance per page
+
+  // ---- settings (defaults; overwritten by bridge.js from chrome.storage) ----
+  const DEFAULTS = {
+    enabled: true,
+    mute: false,
+    volume: 0.3,
+    uberOffRouteM: 250,
+    uberConfirm: 3,
+    uberDestMoveM: 120,
+    uberEtaBalloon: true,
+    ninetyDestMoveM: 150,
+    ninetyPollMs: 3000,
+    alerts: { OFF_ROUTE: true, DEST_CHANGED: true, ABNORMAL: true, CANCELLED: true, ETA_BALLOON: true },
+  };
+  let settings = { ...DEFAULTS };
+  const getSetting = (k) => (k in settings ? settings[k] : DEFAULTS[k]);
 
   // ---- geo helpers (metres) ----
   const R = 6371000, rad = (d) => (d * Math.PI) / 180;
@@ -18,7 +37,6 @@
       Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLng / 2) ** 2;
     return 2 * R * Math.asin(Math.sqrt(x));
   }
-  // Google-style encoded polyline (precision 5). Used by the Uber adapter.
   function decodePolyline(str, precision = 5) {
     let i = 0, lat = 0, lng = 0, shift, res, byte;
     const out = [], f = Math.pow(10, precision);
@@ -33,7 +51,6 @@
     }
     return out;
   }
-  // Perpendicular distance (metres) from point p to a polyline route.
   const MPD = 111320;
   const toXY = (p, ref) => ({
     x: (p.lng - ref.lng) * Math.cos((ref.lat * Math.PI) / 180) * MPD,
@@ -53,17 +70,41 @@
     return min;
   }
 
+  // ---- alert sound (Web Audio; primed on first user gesture) ----
+  let actx = null;
+  function primeAudio() {
+    if (!actx) { try { actx = new (window.AudioContext || window.webkitAudioContext)(); } catch (_) {} }
+    if (actx && actx.state === "suspended") actx.resume().catch(() => {});
+  }
+  window.addEventListener("pointerdown", primeAudio, true);
+  window.addEventListener("keydown", primeAudio, true);
+  function beep() {
+    if (getSetting("mute")) return;
+    primeAudio();
+    if (!actx) return;
+    const vol = Math.max(0, Math.min(1, getSetting("volume")));
+    const now = actx.currentTime;
+    // two short rising tones
+    [[880, 0], [1320, 0.18]].forEach(([freq, at]) => {
+      const osc = actx.createOscillator(), g = actx.createGain();
+      osc.type = "sine"; osc.frequency.value = freq;
+      g.gain.setValueAtTime(0, now + at);
+      g.gain.linearRampToValueAtTime(vol, now + at + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + at + 0.16);
+      osc.connect(g).connect(actx.destination);
+      osc.start(now + at); osc.stop(now + at + 0.17);
+    });
+  }
+
   // ---- on-screen UI (DOM + textContent only; no innerHTML) ----
   let hud = null, banner = null, titleText = "Trip Guard";
-  const rows = new Map(); // label -> value node
+  const rows = new Map();
   function makeRow(label) {
     const row = document.createElement("div");
     const l = document.createElement("span");
-    l.textContent = label + ": ";
-    l.style.color = "#888";
+    l.textContent = label + ": "; l.style.color = "#888";
     const v = document.createElement("b");
-    row.append(l, v);
-    row.style.display = "none";
+    row.append(l, v); row.style.display = "none";
     return { row, v };
   }
   function ensureUI() {
@@ -76,31 +117,30 @@
     const title = document.createElement("b");
     title.textContent = titleText;
     const waiting = document.createElement("div");
-    waiting.textContent = "armed — waiting for data…";
-    waiting.style.color = "#888";
-    const updated = document.createElement("div");
-    updated.style.color = "#888";
+    waiting.textContent = "armed — waiting for data…"; waiting.style.color = "#888";
+    const updated = document.createElement("div"); updated.style.color = "#888";
     hud.append(title, waiting);
-    hud._waiting = waiting;
-    hud._updated = updated;
+    hud._waiting = waiting; hud._updated = updated;
     hud._body = document.createElement("div");
     hud.append(hud._body, updated);
     document.body.appendChild(hud);
 
     banner = document.createElement("div");
+    banner.setAttribute("role", "alert"); // screen-reader announcement
     banner.style.cssText =
       "position:fixed;top:0;left:0;right:0;z-index:2147483647;display:none;background:#d70015;" +
       "color:#fff;font:700 18px/1.3 system-ui;padding:16px;text-align:center;" +
       "box-shadow:0 4px 20px rgba(0,0,0,.5)";
     document.body.appendChild(banner);
+    if (!getSetting("enabled")) hud.style.display = "none";
   }
 
   function setTitle(t) { titleText = t; if (hud) hud.firstChild.textContent = t; }
 
-  // rows: array of { label, value, color? }
   function setHUD(fields) {
     ensureUI();
     if (!hud) return;
+    hud.style.display = getSetting("enabled") ? "" : "none";
     hud._waiting.style.display = "none";
     for (const f of fields) {
       let r = rows.get(f.label);
@@ -112,10 +152,16 @@
     hud._updated.textContent = "updated " + new Date().toLocaleTimeString();
   }
 
+  // ---- alerts ----
   const fired = new Set();
-  function alert(key, msg) {
+  const log = [];
+  function alertFn(key, msg) {
+    if (!getSetting("enabled")) return;
+    const perAlert = getSetting("alerts") || {};
+    if (perAlert[key] === false) return;
     if (fired.has(key)) return;
     fired.add(key);
+    log.push({ t: Date.now(), key, msg });
     console.warn("[tripGuard]", msg);
     ensureUI();
     if (banner) {
@@ -123,22 +169,26 @@
       banner.style.display = "block";
       try { navigator.vibrate?.([200, 100, 200]); } catch (_) {}
     }
-    notify(key, msg);
+    beep();
+    // relay to the extension (bridge.js → service worker → chrome.notifications)
+    try { window.postMessage({ __tg: "alert", key, msg }, location.origin); } catch (_) {}
   }
 
-  // ---- notification stub (fill in later: webhook / phone / desktop) ----
-  function notify(_key, _msg) {
-    // Empty for the on-screen-only version. To add notifications: message an
-    // isolated-world content script that calls chrome.notifications, or POST to
-    // your own webhook. See README.
-  }
+  // ---- receive settings from bridge.js (isolated world) ----
+  window.addEventListener("message", (e) => {
+    if (e.source !== window) return;
+    const d = e.data;
+    if (!d || d.__tg !== "settings") return;
+    settings = { ...DEFAULTS, ...(d.settings || {}) };
+    if (hud) hud.style.display = getSetting("enabled") ? "" : "none";
+  });
 
   if (document.body) ensureUI();
   else document.addEventListener("DOMContentLoaded", ensureUI, { once: true });
 
   window.__tripGuard = {
     haversine, decodePolyline, distToRoute,
-    setTitle, setHUD, alert,
+    getSetting, setTitle, setHUD, alert: alertFn, log,
     reset() { fired.clear(); if (banner) banner.style.display = "none"; },
     stop() { hud?.remove(); banner?.remove(); delete window.__tripGuard; },
   };

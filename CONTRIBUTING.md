@@ -18,14 +18,19 @@ pull request, a commit, a screenshot, or a test file.
 ## Project layout
 
 ```
-manifest.json      two content_scripts entries (uber / 99)
-core.js            shared UI + geo helpers (haversine, polyline, point-to-route)
-uber.js            Uber adapter (XHR hook + off-route/route logic)
-ninetynine.js      99 adapter (polls get-order-status + metadata logic)
+manifest.json      permissions, content scripts, background worker, action popup
+core.js            MAIN world: HUD, banner, sound, geo helpers, alert log, settings
+uber.js            MAIN world: Uber adapter (XHR hook + route/ETA/end logic)
+ninetynine.js      MAIN world: 99 adapter (polls get-order-status + metadata)
+bridge.js          isolated world: relays alerts → service worker, settings → page
+sw.js              service worker: chrome.notifications + alert log
+popup.html/js      options UI (settings + log)
 TESTING.md         manual test plan
 ```
 
 There is no build step and there are no dependencies. Edit the files directly.
+Icons are generated PNGs (a small dark square with an amber dot); regenerate them
+with the script in the commit history if you change the design.
 
 ## Development loop
 

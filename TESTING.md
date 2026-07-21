@@ -56,6 +56,24 @@ Triggering a real off-route/abnormal event is the hard part. Two options:
   You should see the red banner and a `[tripGuard]` console warning. Then
   `window.__tripGuard.reset()` clears it.
 
+## 4b. Sound, desktop notification, and popup (needs unpacked load)
+
+These use `chrome.*` APIs, so they only work when the extension is loaded
+unpacked (not via console injection).
+
+1. **Sound:** click anywhere on the page once (to satisfy autoplay policy), then
+   trigger an alert (real or the forced `alert()` above). You should hear a short
+   two-tone beep. Toggle **Mute** / **Volume** in the popup and confirm it
+   responds.
+2. **Desktop notification:** trigger an alert and confirm a system notification
+   titled **"Trip Guard"** appears (grant Chrome notification permission if the
+   OS prompts the first time). It should appear even with the tab backgrounded.
+3. **Popup:** click the toolbar icon. Change a threshold (e.g. Uber off-route
+   metres) and confirm it persists after closing/reopening the popup. Confirm the
+   **Recent alerts** list shows fired alerts and **Clear log** empties it.
+4. **Enabled toggle:** turn **Enabled** off in the popup and confirm the HUD
+   hides and no alerts fire on the open trip tab; turn it back on to resume.
+
 ## 5. Simulate detection without a live trip (fallback)
 
 If you cannot get a live ride, prove the logic (not just the banner):
@@ -81,9 +99,14 @@ If you cannot get a live ride, prove the logic (not just the banner):
 ## 7. Sign-off criteria
 
 - [ ] Both HUDs appear on their respective share links and update live.
-- [ ] Uber baseline locks and deviation reads sensibly.
+- [ ] Uber deviation reads sensibly and absorbs a reroute (no false OFF_ROUTE
+      when the car follows an Uber-updated route).
 - [ ] 99 shows status/abnormal/destination and re-polls without fetch errors.
 - [ ] Banner fires (real event or forced `alert()`) and de-dupes.
+- [ ] Sound plays (after a page click) and respects mute/volume.
+- [ ] Desktop notification appears and shows even when the tab is backgrounded.
+- [ ] Popup edits persist and apply live; alert log populates and clears.
+- [ ] Enabled toggle hides the HUD and suppresses alerts.
 - [ ] No injection on non-share pages.
 
 ## Caveats during testing

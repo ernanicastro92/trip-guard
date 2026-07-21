@@ -1,8 +1,12 @@
 /*
  * Uber adapter. Runs in MAIN world after core.js.
  *
- * Hooks the share page's /go/graphql poll, decodes the planned route, and
- * flags when the car strays past a threshold or the dropoff waypoint moves.
+ * Hooks the share page's /go/graphql poll. Each tick it measures the car's
+ * distance to the CURRENT planned route (not a route locked once at the start),
+ * which naturally absorbs Uber-initiated reroutes: if Uber re-plans and the car
+ * is on the new plan, no alert; only a car that has left even the current plan
+ * trips OFF_ROUTE. Also flags a moved dropoff and a ballooning ETA, and detects
+ * trip end.
  */
 (() => {
   "use strict";
@@ -10,49 +14,70 @@
   if (!G) return;
   G.setTitle("Trip Guard · Uber");
 
-  const OFF_ROUTE_M = 250; // metres off the planned line = a deviation
-  const CONFIRM = 3;       // consecutive off-route polls before firing
-  const DEST_MOVE_M = 120; // dropoff moving more than this = destination changed
-
-  let route = null, dest = null, offStreak = 0;
+  let dest0 = null;      // first-seen dropoff, for destination-change detection
+  let eta0 = null;       // first-seen ETA, for balloon detection
+  let offStreak = 0;
+  let sawTrip = false;
+  let ended = false;
 
   function onTick(status) {
-    const c = status.coordinate;
-    if (!c) return;
-    const pos = { lat: c.latitude, lng: c.longitude };
+    if (ended) return;
     const trip = status.trips && status.trips[0];
 
-    if (!route && trip?.polylines?.length) {
-      route = trip.polylines.flatMap((seg) => G.decodePolyline(seg.polyline));
-      const drop = trip.waypoints?.find((w) => w.type === "Dropoff") || trip.waypoints?.at(-1);
-      if (drop?.coordinate) dest = { lat: drop.coordinate.latitude, lng: drop.coordinate.longitude };
-      console.log("[tripGuard/uber] baseline locked:", route.length, "points");
+    // trip ended: we had a trip and now there is none
+    if (sawTrip && !trip) {
+      ended = true;
+      G.setHUD([{ label: "status", value: "trip ended", color: "#888" }]);
+      return;
     }
+    if (trip) sawTrip = true;
 
+    const c = status.coordinate;
+    if (!c || !trip) return;
+    const pos = { lat: c.latitude, lng: c.longitude };
+
+    // current planned route (decoded fresh each tick)
+    const route = trip.polylines?.length
+      ? trip.polylines.flatMap((seg) => G.decodePolyline(seg.polyline))
+      : null;
+
+    const drop = trip.waypoints?.find((w) => w.type === "Dropoff") || trip.waypoints?.at(-1);
+    const dropPos = drop?.coordinate ? { lat: drop.coordinate.latitude, lng: drop.coordinate.longitude } : null;
+    if (!dest0 && dropPos) dest0 = dropPos;
+
+    // OFF_ROUTE — distance to the current planned route
     let dev = null;
     if (route) {
       dev = G.distToRoute(pos, route);
-      offStreak = dev > OFF_ROUTE_M ? offStreak + 1 : 0;
-      if (offStreak >= CONFIRM) G.alert("OFF_ROUTE", `Off planned route by ${Math.round(dev)} m`);
+      offStreak = dev > G.getSetting("uberOffRouteM") ? offStreak + 1 : 0;
+      if (offStreak >= G.getSetting("uberConfirm")) {
+        G.alert("OFF_ROUTE", `Off planned route by ${Math.round(dev)} m`);
+      }
     }
 
-    const drop = trip?.waypoints?.find((w) => w.type === "Dropoff") || trip?.waypoints?.at(-1);
-    if (dest && drop?.coordinate) {
-      const moved = G.haversine(dest, { lat: drop.coordinate.latitude, lng: drop.coordinate.longitude });
-      if (moved > DEST_MOVE_M) G.alert("DEST_CHANGED", `Destination changed (${Math.round(moved)} m)`);
+    // DEST_CHANGED — dropoff moved from the first-seen destination
+    if (dest0 && dropPos) {
+      const moved = G.haversine(dest0, dropPos);
+      if (moved > G.getSetting("uberDestMoveM")) G.alert("DEST_CHANGED", `Destination changed (${Math.round(moved)} m)`);
     }
 
-    const eta = trip?.etaToDestination ?? trip?.eta;
-    const off = offStreak >= CONFIRM;
+    // ETA_BALLOON — ETA grew far beyond the first-seen estimate
+    const eta = trip.etaToDestination ?? trip.eta;
+    if (G.getSetting("uberEtaBalloon") && typeof eta === "number") {
+      if (eta0 == null) eta0 = eta;
+      else if (eta > eta0 * 2 && eta - eta0 > 600) {
+        G.alert("ETA_BALLOON", `ETA grew from ${Math.round(eta0 / 60)} to ${Math.round(eta / 60)} min`);
+      }
+    }
+
+    const off = offStreak >= G.getSetting("uberConfirm");
     G.setHUD([
       { label: "status", value: off ? "OFF ROUTE" : "on route", color: off ? "#ff453a" : "#30d158" },
       { label: "deviation", value: dev == null ? "…" : Math.round(dev) + " m" },
-      { label: "ETA", value: eta != null ? eta + "s" : "…" },
+      { label: "ETA", value: eta != null ? Math.round(eta / 60) + " min" : "…" },
     ]);
   }
 
-  // The share page issues the poll via XHR. We run at document_start, so our
-  // hook is in place before the app captures its own references.
   const O = XMLHttpRequest.prototype.open;
   const S = XMLHttpRequest.prototype.send;
   XMLHttpRequest.prototype.open = function (m, u, ...rest) {

@@ -1,70 +1,100 @@
 # Trip Guard
 
-A minimal Chrome extension (Manifest V3) that watches a **shared trip** page for
-**Uber** or **99** and warns you on screen if the ride leaves the planned route,
-the destination changes, or the trip is flagged abnormal. It is a personal
-safety aid for a ride you were given a share link to.
+A Chrome extension (Manifest V3) that watches a **shared trip** page for **Uber**
+or **99** and alerts you — on screen, by sound, and with a desktop notification —
+if the ride leaves the planned route, the destination changes, or the trip is
+flagged abnormal. It is a personal safety aid for a ride you were given a share
+link to.
 
-Everything runs locally in your browser. The extension sends **no data
-anywhere** — it only reads what the trip page already receives and draws an
-overlay on top of it. (The 99 adapter re-reads 99's own public status endpoint;
-see below.)
+Everything runs locally in your browser. Nothing about your trip is sent to any
+third party — the only network call the extension makes is re-reading 99's own
+public status endpoint (Uber's data is read passively from the page).
+
+## Alerts
+
+When something trips, Trip Guard raises all of these at once:
+
+- **On-screen banner** across the top of the page (also announced to screen
+  readers via `role="alert"`).
+- **Sound** — a short two-tone beep (Web Audio; mutable, volume adjustable).
+- **Desktop notification** titled "Trip Guard" via `chrome.notifications`, so you
+  see it even if the tab is in the background.
+
+Every alert is also written to a capped **log** you can review from the popup.
 
 ## What it watches
 
-The two apps expose live trip data very differently, so each has its own
-adapter and its own set of signals.
+The two apps expose live trip data very differently, so each has its own adapter.
 
 ### Uber (`m.uber.com/go/share/*`)
 
 The Uber share page polls its GraphQL endpoint ~1×/sec for the driver's live
-position and the planned route. The adapter hooks that poll (`XMLHttpRequest`),
-decodes the route, locks it as a baseline, and each tick measures the car's
-perpendicular distance to it.
+position and the planned route. The adapter hooks that poll and, each tick,
+measures the car's distance to the **current** planned route.
 
-- **OFF_ROUTE** — car is more than `OFF_ROUTE_M` metres off the planned line for
-  `CONFIRM` consecutive polls.
-- **DEST_CHANGED** — the dropoff waypoint moved.
-- HUD shows on/off-route status, live deviation in metres, and ETA.
+- **OFF_ROUTE** — car is more than `uberOffRouteM` metres off the planned line
+  for `uberConfirm` consecutive polls. Measuring against the *current* route (not
+  one locked at the start) means an Uber-initiated reroute the car is following
+  does **not** false-trigger; only a car that has left even the current plan does.
+- **DEST_CHANGED** — the dropoff moved from the first-seen destination.
+- **ETA_BALLOON** — ETA grew to more than double the first estimate (and by
+  >10 min), a sign of a big detour or stop.
+- Detects trip end and stops cleanly.
 
 ### 99 (`page.99taxis.mobi/ibt/trip-share/*`)
 
-99 (DiDi) is built differently. Its readable status endpoint —
-`common.didiglobal.com/heimdallr-outer/passenger-share/get-order-status` —
-returns trip metadata and, usefully, **99's own server-side `is_trip_abnormal`
-flag**, but **not** the live car coordinate. The car position and planned route
-live in a separate *signed protobuf* endpoint (`apimap …/navi/v1/passenger/
-orderroute`) that is impractical to replay reliably. So the 99 adapter polls the
-status endpoint directly (a plain cross-origin GET works — the share link's own
-`sign` param is the only credential needed) and watches metadata instead of
-doing Uber-style off-route-line detection.
+99 (DiDi) is built differently: its readable status endpoint
+(`common.didiglobal.com/heimdallr-outer/passenger-share/get-order-status`)
+returns trip metadata and **99's own server-side `is_trip_abnormal` flag**, but
+**not** the live car coordinate (that lives in a separate signed protobuf feed we
+don't touch). So the 99 adapter polls the status endpoint and watches metadata.
 
-- **ABNORMAL** — 99 itself flagged the trip abnormal (`is_trip_abnormal`). This
-  is 99's server-side judgment (unusual stop, deviation, etc.), which is often a
-  stronger signal than a client-side line check.
+- **ABNORMAL** — 99 itself flagged the trip abnormal. This is 99's server-side
+  judgment, often a stronger signal than a client-side line check.
 - **DEST_CHANGED** — the dropoff coordinate moved from the baseline.
-- **CANCELLED** — the trip was cancelled (`cancelTime`).
-- HUD shows the trip status, the abnormal flag, and whether the destination is
-  stable.
+- **CANCELLED** — the trip was cancelled; the adapter then stops.
 
-> The 99 adapter does **not** show an ETA. The status endpoint's `arrive_time`
-> field is not the human-facing ETA the 99 page displays (that comes from the
-> signed route feed we don't touch), so showing it would be misleading.
+> The 99 adapter shows no ETA on purpose: the status endpoint's `arrive_time` is
+> not the human-facing ETA the 99 page displays, so showing it would mislead.
+
+## Options popup
+
+Click the toolbar icon for a popup where you can:
+
+- Toggle the whole extension on/off, mute sound, set volume.
+- Enable/disable each alert type individually.
+- Tune every threshold (Uber off-route distance, confirm count, destination-move
+  distances, 99 poll interval).
+- Review and clear the recent-alerts log.
+
+Settings persist in `chrome.storage` and apply live to any open trip tab.
 
 ## How it works technically
 
-Both adapters run as MV3 content scripts in the page's **MAIN world** at
-`document_start`. MAIN world is required so the Uber adapter can hook the page's
-`XMLHttpRequest` before the app captures its own references, and so neither is
-blocked by the page's Content-Security-Policy. `core.js` provides the shared HUD,
-banner, geo helpers, and alert de-duplication; each provider file drives it.
+The page-facing adapters run as content scripts in the page's **MAIN world** at
+`document_start` — required so the Uber adapter can hook `XMLHttpRequest` before
+the app runs, and so they aren't blocked by the page's CSP. MAIN world has no
+access to `chrome.*`, so a second content script (`bridge.js`) in the isolated
+world relays alerts to the service worker (for notifications) and pushes stored
+settings back to the page.
 
 ```
-manifest.json      two content_scripts entries (uber / 99)
-core.js            shared UI + geo helpers (haversine, polyline, point-to-route)
-uber.js            Uber adapter (XHR hook + off-route/route logic)
-ninetynine.js      99 adapter (polls get-order-status + metadata logic)
+manifest.json   permissions, content scripts, background worker, action popup
+core.js         MAIN world: HUD, banner, sound, geo helpers, alert log, settings
+uber.js         MAIN world: Uber adapter (XHR hook + route/ETA/end logic)
+ninetynine.js   MAIN world: 99 adapter (polls get-order-status + metadata logic)
+bridge.js       isolated world: relays alerts → SW, settings → page
+sw.js           service worker: chrome.notifications + persists the alert log
+popup.html/js   options UI (settings + log)
+icon16/48/128   toolbar / notification icons
 ```
+
+## Permissions
+
+- `notifications` — desktop alerts.
+- `storage` — save your settings and the alert log.
+- host `https://common.didiglobal.com/*` — the 99 status poll. (Uber needs no
+  host permission; its data is read from the page itself.)
 
 ## Install (unpacked, developer mode)
 
@@ -72,45 +102,24 @@ ninetynine.js      99 adapter (polls get-order-status + metadata logic)
 2. Open `chrome://extensions`.
 3. Turn on **Developer mode** (top-right).
 4. Click **Load unpacked** and select this folder.
-5. Open an Uber or 99 share link. The **Trip Guard** HUD appears top-right and
-   starts updating.
+5. Open an Uber or 99 share link. The **Trip Guard** HUD appears top-right.
 
-No icons are bundled (optional in MV3); Chrome shows a default placeholder,
-which does not affect functionality.
-
-## Tuning
-
-**Uber** (`uber.js`): `OFF_ROUTE_M` (250 m), `CONFIRM` (3 polls),
-`DEST_MOVE_M` (120 m).
-**99** (`ninetynine.js`): `POLL_MS` (3000 ms), `DEST_MOVE_M` (150 m).
+See [`TESTING.md`](./TESTING.md) for a full test plan.
 
 ## Known limitations
 
-- **Uber's baseline is locked at trip start.** An Uber-side traffic reroute can
-  read as a deviation (false positive); raise `OFF_ROUTE_M` if you see this.
 - **99 has no live off-route-line check** — the live car coordinate isn't in the
   readable endpoint. It relies on 99's own `is_trip_abnormal` flag plus
-  destination/cancellation changes instead.
-- **Runs only while the share tab is open** and the app keeps serving data. When
-  the trip ends the HUD stops updating.
-- **On-screen alerts only.** No phone/desktop notification yet — see below.
+  destination/cancellation changes.
+- **Runs only while the share tab is open** and the app keeps serving data.
+- **Desktop notifications need OS/Chrome permission** for notifications to be
+  granted to Chrome the first time.
 
-## Adding notifications later
+## What's next
 
-The content scripts run in the MAIN world and deliberately have no access to
-`chrome.*` APIs. `core.js` has an empty `notify()` stub. To add real
-notifications, add a second content script in the default (isolated) world,
-`postMessage` the alert from MAIN → isolated, and from there call
-`chrome.notifications` or POST to your own webhook. Add the matching
-`permissions` (`"notifications"`) to `manifest.json`.
-
-## A note on use
-
-This reads live personal-location data for a ride you have a share link to. Keep
-it to your own use, don't run it at scale, and be aware that automated access to
-Uber or 99/DiDi may be restricted by their terms of service. The 99 adapter
-polls its status endpoint every few seconds — the same cadence the page itself
-uses — so there is nothing extra to throttle.
+The alert relay already flows MAIN → bridge → service worker, so adding a
+**webhook or phone push** (e.g. Telegram/Twilio) is a small addition in `sw.js`:
+send the alert onward from the same handler that raises the desktop notification.
 
 ## Disclaimer
 
