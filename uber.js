@@ -22,6 +22,7 @@
 
   function onTick(status) {
     if (ended) return;
+    G.heartbeat(); // a poll arrived → feed is live
     const trip = status.trips && status.trips[0];
 
     // trip ended: we had a trip and now there is none

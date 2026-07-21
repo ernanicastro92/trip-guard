@@ -40,6 +40,7 @@
       return schedule();
     }
     if (!j || j.errno) return schedule();
+    G.heartbeat(); // a poll arrived → feed is live
 
     if (!baseDest && typeof j.toLat === "number") baseDest = { lat: j.toLat, lng: j.toLng };
 

@@ -39,7 +39,9 @@ measures the car's distance to the **current** planned route.
 - **DEST_CHANGED** — the dropoff moved from the first-seen destination.
 - **ETA_BALLOON** — ETA grew to more than double the first estimate (and by
   >10 min), a sign of a big detour or stop.
-- Detects trip end and stops cleanly.
+- **Trip end** — Uber never sends a "completed" status; it just stops polling
+  and navigates to a post-trip page. So the HUD dims and shows "no live updates"
+  once no poll has arrived for ~15 s (see the staleness watchdog).
 
 ### 99 (`page.99taxis.mobi/ibt/trip-share/*`)
 
@@ -111,7 +113,10 @@ See [`TESTING.md`](./TESTING.md) for a full test plan.
 - **99 has no live off-route-line check** — the live car coordinate isn't in the
   readable endpoint. It relies on 99's own `is_trip_abnormal` flag plus
   destination/cancellation changes.
-- **Runs only while the share tab is open** and the app keeps serving data.
+- **Runs only while the share tab is open** and the app keeps serving data. On
+  arrival Uber may navigate to a post-trip page the extension does not run on; if
+  the on-trip page lingers instead, the staleness watchdog dims the HUD after
+  ~15 s rather than showing a definitive "arrived".
 - **Desktop notifications need OS/Chrome permission** for notifications to be
   granted to Chrome the first time.
 

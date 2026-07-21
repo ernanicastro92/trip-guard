@@ -174,6 +174,24 @@
     try { window.postMessage({ __tg: "alert", key, msg }, location.origin); } catch (_) {}
   }
 
+  // ---- staleness watchdog ----
+  // Uber ends a trip by simply stopping its poll and navigating to a post-trip
+  // page — it never sends a "completed" status. So if no heartbeat has arrived
+  // for a while, treat the feed as no longer live and dim the HUD.
+  const STALE_MS = 15000;
+  let lastBeat = 0, stale = false;
+  function heartbeat() {
+    lastBeat = Date.now();
+    if (stale) { stale = false; if (hud) hud.style.opacity = "1"; }
+  }
+  setInterval(() => {
+    if (!lastBeat || stale) return;
+    if (Date.now() - lastBeat > STALE_MS) {
+      stale = true;
+      if (hud) { hud.style.opacity = "0.55"; hud._updated.textContent = "⚠ no live updates — trip may have ended"; }
+    }
+  }, 5000);
+
   // ---- receive settings from bridge.js (isolated world) ----
   window.addEventListener("message", (e) => {
     if (e.source !== window) return;
@@ -188,7 +206,7 @@
 
   window.__tripGuard = {
     haversine, decodePolyline, distToRoute,
-    getSetting, setTitle, setHUD, alert: alertFn, log,
+    getSetting, setTitle, setHUD, alert: alertFn, heartbeat, log,
     reset() { fired.clear(); if (banner) banner.style.display = "none"; },
     stop() { hud?.remove(); banner?.remove(); delete window.__tripGuard; },
   };
