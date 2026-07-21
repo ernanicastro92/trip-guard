@@ -45,14 +45,25 @@
     const dropPos = drop?.coordinate ? { lat: drop.coordinate.latitude, lng: drop.coordinate.longitude } : null;
     if (!dest0 && dropPos) dest0 = dropPos;
 
-    // OFF_ROUTE — distance to the current planned route
+    // OFF_ROUTE — distance to the current planned route.
+    // A route needs >= 2 points to have a line to measure against. During the
+    // pickup phase Uber sends a degenerate (single-point) route, which would make
+    // distToRoute return Infinity; skip off-route checking until there is a real
+    // multi-point route so we don't false-fire.
     let dev = null;
-    if (route) {
-      dev = G.distToRoute(pos, route);
-      offStreak = dev > G.getSetting("uberOffRouteM") ? offStreak + 1 : 0;
-      if (offStreak >= G.getSetting("uberConfirm")) {
-        G.alert("OFF_ROUTE", `Off planned route by ${Math.round(dev)} m`);
+    if (route && route.length >= 2) {
+      const d = G.distToRoute(pos, route);
+      if (Number.isFinite(d)) {
+        dev = d;
+        offStreak = dev > G.getSetting("uberOffRouteM") ? offStreak + 1 : 0;
+        if (offStreak >= G.getSetting("uberConfirm")) {
+          G.alert("OFF_ROUTE", `Off planned route by ${Math.round(dev)} m`);
+        }
+      } else {
+        offStreak = 0;
       }
+    } else {
+      offStreak = 0;
     }
 
     // DEST_CHANGED — dropoff moved from the first-seen destination
