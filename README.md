@@ -112,6 +112,15 @@ Uber or 99/DiDi may be restricted by their terms of service. The 99 adapter
 polls its status endpoint every few seconds — the same cadence the page itself
 uses — so there is nothing extra to throttle.
 
+## Disclaimer
+
+This is an independent, unofficial project. It is **not affiliated with,
+endorsed by, or associated with** Uber Technologies, Inc. or 99 / DiDi. "Uber"
+and "99" are trademarks of their respective owners and are used here only to
+describe which sites the extension works with. The software is provided "as is",
+without warranty of any kind (see the license), and does not guarantee accurate
+or timely detection — do not rely on it as your only safety measure.
+
 ## License
 
-[MIT](./LICENSE) © 2026 Ernani Castro
+[MIT](./LICENSE) © 2026 ernanicastro92
