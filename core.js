@@ -135,6 +135,14 @@
     if (!getSetting("enabled")) hud.style.display = "none";
   }
 
+  // Keep the HUD clear of the banner: when the banner is up, drop the HUD below
+  // it (banner is full-width at top:0 and would otherwise cover the HUD).
+  function layoutHud() {
+    if (!hud) return;
+    const bannerUp = banner && banner.style.display === "block";
+    hud.style.top = bannerUp ? banner.offsetHeight + 12 + "px" : "12px";
+  }
+
   function setTitle(t) { titleText = t; if (hud) hud.firstChild.textContent = t; }
 
   function setHUD(fields) {
@@ -167,6 +175,7 @@
     if (banner) {
       banner.textContent = "⚠ " + msg;
       banner.style.display = "block";
+      layoutHud();
       try { navigator.vibrate?.([200, 100, 200]); } catch (_) {}
     }
     beep();
@@ -207,7 +216,7 @@
   window.__tripGuard = {
     haversine, decodePolyline, distToRoute,
     getSetting, setTitle, setHUD, alert: alertFn, heartbeat, log,
-    reset() { fired.clear(); if (banner) banner.style.display = "none"; },
+    reset() { fired.clear(); if (banner) banner.style.display = "none"; layoutHud(); },
     stop() { hud?.remove(); banner?.remove(); delete window.__tripGuard; },
   };
 })();
